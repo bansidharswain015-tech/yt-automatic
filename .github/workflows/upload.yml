@@ -1,0 +1,174 @@
+name: Upload Lifestyle Videos to YouTube
+
+on:
+  workflow_dispatch:
+
+  schedule:
+    - cron: '30 1 * * *'      # 07:00 AM IST
+    - cron: '0 5 * * *'       # 10:30 AM IST
+    - cron: '0 9 * * *'       # 02:30 PM IST
+    - cron: '30 11 * * *'     # 05:00 PM IST
+
+concurrency:
+  group: youtube-lifestyle-upload
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup YouTube Uploader
+        uses: AnimMouse/setup-youtubeuploader@v2
+        with:
+          client_secrets: ${{ secrets.YOUTUBE_CLIENT_SECRETS }}
+          request_token: ${{ secrets.YOUTUBE_REQUEST_TOKEN }}
+
+      - name: Cache Lifestyle Videos
+        id: cache-videos
+        uses: actions/cache@v4
+        with:
+          path: videos_cache
+          key: lifestyle-videos-v1
+
+      - name: Install gdown
+        if: steps.cache-videos.outputs.cache-hit != 'true'
+        run: pip install -U gdown
+
+      - name: Download Videos Once (Only if Cache Miss)
+        if: steps.cache-videos.outputs.cache-hit != 'true'
+        run: |
+          python3 - << 'EOF'
+          import gdown, os, time
+          from concurrent.futures import ThreadPoolExecutor
+
+          folder_url = "https://drive.google.com/drive/folders/1F39LGcZrqFT4kY5kxAFCxze6ra_Hej5W"
+          cache_dir = "videos_cache"
+          os.makedirs(cache_dir, exist_ok=True)
+
+          print("Drive se file list nikal rahe hain...")
+          files = gdown.download_folder(folder_url, skip_download=True, quiet=True)
+
+          def get_path(f):
+              return getattr(f, 'path', '') or getattr(f, 'local_path', '') or ''
+
+          videos = [f for f in files if get_path(f).lower().endswith(('.mp4', '.mov', '.mkv'))]
+          print(f"Total videos mile: {len(videos)}")
+
+          def download_one(v):
+              name = os.path.basename(get_path(v)).strip()
+              if not name:
+                  name = f"{v.id}.mp4"
+              out_path = os.path.join(cache_dir, name)
+              if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
+                  return out_path
+              for attempt in range(3):
+                  try:
+                      url = f"https://drive.google.com/uc?id={v.id}"
+                      gdown.download(url, output=out_path, quiet=True)
+                      if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
+                          return out_path
+                  except Exception as e:
+                      print(f"Retry {attempt+1} for {name}: {e}")
+                      time.sleep(3)
+              return None
+
+          with ThreadPoolExecutor(max_workers=3) as ex:
+              results = list(ex.map(download_one, videos))
+
+          ok = sum(1 for r in results if r)
+          print(f"Download/Verify ho gaye: {ok}/{len(videos)} videos")
+          EOF
+
+      - name: Pick Next Unuploaded Video
+        run: |
+          python3 - << 'EOF'
+          import os, re
+
+          cache_dir = "videos_cache"
+          uploaded = set()
+          if os.path.exists("uploaded.txt"):
+              with open("uploaded.txt") as f:
+                  uploaded = set(line.strip() for line in f if line.strip())
+
+          def natural_key(s):
+              return [int(t) if t.isdigit() else t.lower() for t in re.split(r'(\d+)', s)]
+
+          if not os.path.exists(cache_dir):
+              print("Cache folder nahi mila!")
+              exit(0)
+
+          files = [f for f in os.listdir(cache_dir) if f.lower().endswith(('.mp4', '.mov', '.mkv'))]
+          files.sort(key=natural_key)
+
+          next_file = None
+          for name in files:
+              if name not in uploaded:
+                  next_file = name
+                  break
+
+          if not next_file:
+              print("Saare videos upload ho chuke hain!")
+              if os.path.exists("next_video.txt"):
+                  os.remove("next_video.txt")
+          else:
+              print(f"Agla video select hua: {next_file}")
+              with open("next_video.txt", "w") as f:
+                  f.write(next_file)
+          EOF
+
+      - name: Upload Video to YouTube
+        run: |
+          if [ ! -s next_video.txt ]; then
+            echo "Koi naya video nahi bacha, upload skip."
+            exit 0
+          fi
+
+          FILE_NAME=$(cat next_video.txt)
+          FILE_PATH="videos_cache/${FILE_NAME}"
+
+          touch uploaded.txt
+          total_uploaded=$(wc -l < uploaded.txt | tr -d ' ')
+
+          titles=(
+            "Rich life😎😎"
+            "Dream life🥳"
+            "Foreign Life☠️😵‍💫"
+            "Money Is everything 🤑🤑"
+            "God Give Money to All 👾💫"
+            "Happy Lifestyle 💝🎉"
+            "Thank you God❤️‍🔥❤️‍🩹"
+            "Lifestyle 🙌🏻🤲🏻"
+            "Daily Life 🫀😍🥰"
+          )
+
+          description=$'Like and subscribe for more lifestyle video Thank you  God gives you this Life and journey Love you\n\n#Viral #Ytshort #2027 #Newviral'
+
+          title_count=${#titles[@]}
+          title_index=$(( total_uploaded % title_count ))
+          current_title="${titles[$title_index]}"
+
+          echo "Uploading: ${FILE_NAME} | Title: ${current_title}"
+          youtubeuploader -filename "$FILE_PATH" \
+            -title "$current_title" \
+            -description "$description" \
+            -tags "Viral,Ytshort,2027,Newviral" \
+            -privacy public
+
+          echo "$FILE_NAME" >> uploaded.txt
+
+      - name: Save Uploaded List
+        if: hashFiles('next_video.txt') != ''
+        run: |
+          FILE_NAME=$(cat next_video.txt)
+          git config --global user.name "github-actions"
+          git config --global user.email "github-actions@github.com"
+          git add uploaded.txt
+          git commit -m "Uploaded: ${FILE_NAME} [skip ci]" || true
+          git pull --rebase || true
+          git push || true
