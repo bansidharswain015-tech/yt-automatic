@@ -23,6 +23,13 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v4
 
+      # ✅ यह स्टेप youtubeuploader टूल को इंस्टॉल करेगा (सबसे ज़रूरी)
+      - name: Setup YouTube Uploader
+        uses: AnimMouse/setup-youtubeuploader@v2
+        with:
+          client_secrets: ${{ secrets.YOUTUBE_CLIENT_SECRETS }}
+          request_token: ${{ secrets.YOUTUBE_REQUEST_TOKEN }}
+
       - name: Cache Lifestyle Videos
         id: cache-videos
         uses: actions/cache@v4
@@ -123,15 +130,6 @@ jobs:
             exit 0
           fi
 
-          # Secrets ko Base64 se decode karke file banayein
-          echo "${{ secrets.YOUTUBE_CLIENT_SECRETS }}" | base64 -d > client_secrets.json
-          echo "${{ secrets.YOUTUBE_REQUEST_TOKEN }}" | base64 -d > request.token
-
-          if [ ! -s client_secrets.json ] || [ ! -s request.token ]; then
-            echo "Secrets khali ya galat hain! GitHub Secrets check karein."
-            exit 1
-          fi
-
           FILE_NAME=$(cat next_video.txt)
           FILE_PATH="videos_cache/${FILE_NAME}"
 
@@ -159,8 +157,6 @@ jobs:
           echo "Uploading: ${FILE_NAME} | Title: ${current_title}"
           youtubeuploader \
             -filename "$FILE_PATH" \
-            -secrets client_secrets.json \
-            -cache request.token \
             -title "$current_title" \
             -description "$description" \
             -tags "Viral,Ytshort,2027,Newviral" \
