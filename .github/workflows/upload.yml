@@ -2,12 +2,6 @@ name: Upload Stickman Comedy Videos to YouTube
 
 on:
   workflow_dispatch:
-    inputs:
-      privacy:
-        description: "Test run ke liye private rakho"
-        type: choice
-        default: private
-        options: [private, unlisted, public]
   schedule:
     - cron: '30 0 * * *'    # 06:00 AM IST (07:30 PM EST, previous day)
     - cron: '30 13 * * *'   # 07:00 PM IST (08:30 AM EST)
@@ -195,7 +189,6 @@ jobs:
         env:
           CLIENT_SECRETS: ${{ secrets.YOUTUBE_CLIENT_SECRETS }}
           REQUEST_TOKEN: ${{ secrets.YOUTUBE_REQUEST_TOKEN }}
-          PRIVACY: ${{ inputs.privacy || 'public' }}
         run: |
           echo "$CLIENT_SECRETS" | base64 -d > client_secrets.json
           echo "$REQUEST_TOKEN"  | base64 -d > request.token
@@ -209,11 +202,10 @@ jobs:
           TAGS=$(python3 -c "import json;print(','.join(json.load(open('metadata.json'))['tags']))")
 
           youtubeuploader -filename "videos/$NAME" -secrets client_secrets.json -cache request.token \
-            -title "$TITLE" -description "$DESC" -tags "$TAGS" -categoryId 23 -privacy "$PRIVACY"
+            -title "$TITLE" -description "$DESC" -tags "$TAGS" -categoryId 23 -privacy public
 
-      # Sirf public upload record hota hai, taaki test se queue aage na badhe
       - name: Save uploaded list
-        if: hashFiles('next_video.txt') != '' && (inputs.privacy || 'public') == 'public'
+        if: hashFiles('next_video.txt') != ''
         run: |
           python3 - << 'EOF'
           import json, datetime
