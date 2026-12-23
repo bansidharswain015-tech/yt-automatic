@@ -18,18 +18,61 @@ permissions:
 
 jobs:
   upload:
-    runs-on: ubuntu-22.04   # ⚠️ 22.04 इस्तेमाल करें ताकि कोई कम्पैटिबिलिटी इशू न आए
+    runs-on: ubuntu-22.04
 
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
 
-      # ✅ YouTube Uploader बाइनरी सीधे GitHub Releases से डाउनलोड और इंस्टॉल करें
       - name: Install youtubeuploader
         run: |
-          wget https://github.com/porjo/youtubeuploader/releases/latest/download/youtubeuploader_linux_amd64.tar.gz
-          tar -xvf youtubeuploader_linux_amd64.tar.gz
-          sudo mv youtubeuploader_linux_amd64 /usr/local/bin/youtubeuploader
+          python3 - << 'EOF'
+          import urllib.request, json, os, tarfile, zipfile, shutil
+
+          api_url = "https://api.github.com/repos/porjo/youtubeuploader/releases/latest"
+          req = urllib.request.Request(api_url, headers={'User-Agent': 'Mozilla/5.0'})
+          data = json.loads(urllib.request.urlopen(req).read().decode())
+
+          asset_url = None
+          asset_name = None
+          for a in data.get("assets", []):
+              name = a["name"].lower()
+              if "linux" in name and ("amd64" in name or "x86_64" in name):
+                  asset_url = a["browser_download_url"]
+                  asset_name = a["name"]
+                  break
+
+          print("Found asset:", asset_name, asset_url)
+          if not asset_url:
+              raise Exception("Linux amd64 asset nahi mila")
+
+          urllib.request.urlretrieve(asset_url, asset_name)
+          os.makedirs("yt_bin", exist_ok=True)
+
+          if asset_name.endswith((".tar.gz", ".tgz")):
+              with tarfile.open(asset_name) as t:
+                  t.extractall("yt_bin")
+          elif asset_name.endswith(".zip"):
+              with zipfile.ZipFile(asset_name) as z:
+                  z.extractall("yt_bin")
+          else:
+              shutil.copy(asset_name, os.path.join("yt_bin", "youtubeuploader"))
+
+          found = None
+          for root, dirs, files in os.walk("yt_bin"):
+              for f in files:
+                  if "youtubeuploader" in f.lower():
+                      p = os.path.join(root, f)
+                      if os.path.getsize(p) > 1000000:
+                          found = p
+                          break
+
+          if not found:
+              raise Exception("Binary nahi mili")
+
+          os.system(f"sudo cp '{found}' /usr/local/bin/youtubeuploader && sudo chmod +x /usr/local/bin/youtubeuploader")
+          print("youtubeuploader install ho gaya!")
+          EOF
           youtubeuploader -version
 
       - name: Cache Lifestyle Videos
@@ -132,7 +175,6 @@ jobs:
             exit 0
           fi
 
-          # Base64 secrets se credentials files banayein
           echo "${{ secrets.YOUTUBE_CLIENT_SECRETS }}" | base64 -d > client_secrets.json
           echo "${{ secrets.YOUTUBE_REQUEST_TOKEN }}" | base64 -d > request.token
 
