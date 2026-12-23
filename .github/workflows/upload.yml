@@ -4,10 +4,9 @@ on:
   workflow_dispatch:
 
   schedule:
-    - cron: '30 1 * * *'      # 07:00 AM IST
-    - cron: '0 5 * * *'       # 10:30 AM IST
-    - cron: '0 9 * * *'       # 02:30 PM IST
-    - cron: '30 11 * * *'     # 05:00 PM IST
+    - cron: '40 6 * * *'      # 12:10 PM IST
+    - cron: '50 6 * * *'      # 12:20 PM IST
+    - cron: '0 7 * * *'       # 12:30 PM IST
 
 concurrency:
   group: youtube-lifestyle-upload
