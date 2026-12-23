@@ -1,230 +1,240 @@
-name: Upload Lifestyle Videos to YouTube
+name: Upload Stickman Comedy Videos to YouTube
 
 on:
   workflow_dispatch:
-
+    inputs:
+      privacy:
+        description: "Test run ke liye private rakho"
+        type: choice
+        default: private
+        options: [private, unlisted, public]
   schedule:
-    - cron: '40 6 * * *'      # 12:10 PM IST
-    - cron: '50 6 * * *'      # 12:20 PM IST
-    - cron: '0 7 * * *'       # 12:30 PM IST
+    - cron: '30 0 * * *'    # 06:00 AM IST (07:30 PM EST, previous day)
+    - cron: '30 13 * * *'   # 07:00 PM IST (08:30 AM EST)
+    - cron: '30 17 * * *'   # 11:00 PM IST (12:30 PM EST)
 
 concurrency:
-  group: youtube-lifestyle-upload
+  group: youtube-stickman-upload
   cancel-in-progress: false
 
 permissions:
   contents: write
 
+env:
+  DRIVE_FOLDER_URL: "https://drive.google.com/drive/folders/1ns4mOX-TisHe8pcNpyPbNdCEzM6WFj1Q"
+
 jobs:
   upload:
     runs-on: ubuntu-22.04
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref }}
 
-      - name: Install youtubeuploader
+      - name: Install youtubeuploader, gdown, ffmpeg
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          python3 - << 'EOF'
-          import urllib.request, json, os, tarfile, zipfile, shutil
-
-          api_url = "https://api.github.com/repos/porjo/youtubeuploader/releases/latest"
-          req = urllib.request.Request(api_url, headers={'User-Agent': 'Mozilla/5.0'})
-          data = json.loads(urllib.request.urlopen(req).read().decode())
-
-          asset_url = None
-          asset_name = None
-          for a in data.get("assets", []):
-              name = a["name"].lower()
-              if "linux" in name and ("amd64" in name or "x86_64" in name):
-                  asset_url = a["browser_download_url"]
-                  asset_name = a["name"]
-                  break
-
-          print("Found asset:", asset_name, asset_url)
-          if not asset_url:
-              raise Exception("Linux amd64 asset nahi mila")
-
-          urllib.request.urlretrieve(asset_url, asset_name)
-          os.makedirs("yt_bin", exist_ok=True)
-
-          if asset_name.endswith((".tar.gz", ".tgz")):
-              with tarfile.open(asset_name) as t:
-                  t.extractall("yt_bin")
-          elif asset_name.endswith(".zip"):
-              with zipfile.ZipFile(asset_name) as z:
-                  z.extractall("yt_bin")
-          else:
-              shutil.copy(asset_name, os.path.join("yt_bin", "youtubeuploader"))
-
-          found = None
-          for root, dirs, files in os.walk("yt_bin"):
-              for f in files:
-                  if "youtubeuploader" in f.lower():
-                      p = os.path.join(root, f)
-                      if os.path.getsize(p) > 1000000:
-                          found = p
-                          break
-
-          if not found:
-              raise Exception("Binary nahi mili")
-
-          os.system(f"sudo cp '{found}' /usr/local/bin/youtubeuploader && sudo chmod +x /usr/local/bin/youtubeuploader")
-          print("youtubeuploader install ho gaya!")
-          EOF
+          gh release download --repo porjo/youtubeuploader --pattern '*Linux*x86_64*.tar.gz' --output yt.tar.gz \
+            || gh release download --repo porjo/youtubeuploader --pattern '*inux*amd64*.tar.gz' --output yt.tar.gz
+          mkdir -p "$RUNNER_TEMP/yt" && tar -xzf yt.tar.gz -C "$RUNNER_TEMP/yt"
+          sudo install -m 755 "$(find "$RUNNER_TEMP/yt" -type f -name 'youtubeuploader*' | head -1)" /usr/local/bin/youtubeuploader
+          rm yt.tar.gz
+          pip install -U gdown
+          command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
           youtubeuploader -version
 
-      - name: Cache Lifestyle Videos
-        id: cache-videos
-        uses: actions/cache@v4
-        with:
-          path: videos_cache
-          key: lifestyle-videos-v1
-
-      - name: Install gdown
-        if: steps.cache-videos.outputs.cache-hit != 'true'
-        run: pip install -U gdown
-
-      - name: Download Videos Once (Only if Cache Miss)
-        if: steps.cache-videos.outputs.cache-hit != 'true'
+      # Sirf agla video download hota hai, isliye cache ki zarurat nahi
+      - name: Pick and download next video
         run: |
           python3 - << 'EOF'
-          import gdown, os, time
-          from concurrent.futures import ThreadPoolExecutor
+          import gdown, os, re, time
 
-          folder_url = "https://drive.google.com/drive/folders/1F39LGcZrqFT4kY5kxAFCxze6ra_Hej5W"
-          cache_dir = "videos_cache"
-          os.makedirs(cache_dir, exist_ok=True)
+          files = gdown.download_folder(os.environ["DRIVE_FOLDER_URL"], skip_download=True, quiet=True)
+          if not files:
+              raise SystemExit("❌ Drive folder se list nahi mili (sharing: Anyone with link check karo)")
 
-          print("Drive se file list nikal rahe hain...")
-          files = gdown.download_folder(folder_url, skip_download=True, quiet=True)
+          def path_of(f):
+              return getattr(f, "path", "") or getattr(f, "local_path", "") or ""
 
-          def get_path(f):
-              return getattr(f, 'path', '') or getattr(f, 'local_path', '') or ''
+          videos = {os.path.basename(path_of(f)).strip(): f.id for f in files
+                    if path_of(f).lower().endswith((".mp4", ".mov", ".mkv"))}
+          print(f"Drive me videos: {len(videos)}")
 
-          videos = [f for f in files if get_path(f).lower().endswith(('.mp4', '.mov', '.mkv'))]
-          print(f"Total videos mile: {len(videos)}")
-
-          def download_one(v):
-              name = os.path.basename(get_path(v)).strip()
-              if not name:
-                  name = f"{v.id}.mp4"
-              out_path = os.path.join(cache_dir, name)
-              if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
-                  return out_path
-              for attempt in range(3):
-                  try:
-                      url = f"https://drive.google.com/uc?id={v.id}"
-                      gdown.download(url, output=out_path, quiet=True)
-                      if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
-                          return out_path
-                  except Exception as e:
-                      print(f"Retry {attempt+1} for {name}: {e}")
-                      time.sleep(3)
-              return None
-
-          with ThreadPoolExecutor(max_workers=3) as ex:
-              results = list(ex.map(download_one, videos))
-
-          ok = sum(1 for r in results if r)
-          print(f"Download/Verify ho gaye: {ok}/{len(videos)} videos")
-          EOF
-
-      - name: Pick Next Unuploaded Video
-        run: |
-          python3 - << 'EOF'
-          import os, re
-
-          cache_dir = "videos_cache"
-          uploaded = set()
+          done = set()
           if os.path.exists("uploaded.txt"):
-              with open("uploaded.txt") as f:
-                  uploaded = set(line.strip() for line in f if line.strip())
+              done = {l.strip() for l in open("uploaded.txt", encoding="utf-8") if l.strip()}
 
-          def natural_key(s):
-              return [int(t) if t.isdigit() else t.lower() for t in re.split(r'(\d+)', s)]
+          def natural(s):
+              return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", s)]
 
-          if not os.path.exists(cache_dir):
-              print("Cache folder nahi mila!")
-              exit(0)
+          name = next((n for n in sorted(videos, key=natural) if n not in done), None)
+          if not name:
+              print("::warning::Saare videos upload ho chuke hain")
+              raise SystemExit(0)
 
-          files = [f for f in os.listdir(cache_dir) if f.lower().endswith(('.mp4', '.mov', '.mkv'))]
-          files.sort(key=natural_key)
-
-          next_file = None
-          for name in files:
-              if name not in uploaded:
-                  next_file = name
+          os.makedirs("videos", exist_ok=True)
+          out = os.path.join("videos", name)
+          for attempt in range(3):
+              try:
+                  gdown.download(f"https://drive.google.com/uc?id={videos[name]}", output=out, quiet=True)
+              except Exception as e:
+                  print(f"Retry {attempt + 1}: {e}")
+              if os.path.exists(out) and os.path.getsize(out) > 0:
                   break
-
-          if not next_file:
-              print("Saare videos upload ho chuke hain!")
-              if os.path.exists("next_video.txt"):
-                  os.remove("next_video.txt")
+              time.sleep(5)
           else:
-              print(f"Agla video select hua: {next_file}")
-              with open("next_video.txt", "w") as f:
-                  f.write(next_file)
+              raise SystemExit(f"❌ Download fail: {name}")
+
+          open("next_video.txt", "w", encoding="utf-8").write(name)
+          print(f"🎯 Next: {name}")
           EOF
 
-      - name: Upload Video to YouTube
-        run: |
-          if [ ! -s next_video.txt ]; then
-            echo "Koi naya video nahi bacha, upload skip."
-            exit 0
-          fi
-
-          echo "${{ secrets.YOUTUBE_CLIENT_SECRETS }}" | base64 -d > client_secrets.json
-          echo "${{ secrets.YOUTUBE_REQUEST_TOKEN }}" | base64 -d > request.token
-
-          if [ ! -s client_secrets.json ] || [ ! -s request.token ]; then
-            echo "Secrets khali ya galat hain! GitHub Secrets check karein."
-            exit 1
-          fi
-
-          FILE_NAME=$(cat next_video.txt)
-          FILE_PATH="videos_cache/${FILE_NAME}"
-
-          touch uploaded.txt
-          total_uploaded=$(wc -l < uploaded.txt | tr -d ' ')
-
-          titles=(
-            "Rich life😎😎"
-            "Dream life🥳"
-            "Foreign Life☠️😵‍💫"
-            "Money Is everything 🤑🤑"
-            "God Give Money to All 👾💫"
-            "Happy Lifestyle 💝🎉"
-            "Thank you God❤️‍🔥❤️‍🩹"
-            "Lifestyle 🙌🏻🤲🏻"
-            "Daily Life 🫀😍🥰"
-          )
-
-          description=$'Like and subscribe for more lifestyle video Thank you  God gives you this Life and journey Love you\n\n#Viral #Ytshort #2027 #Newviral'
-
-          title_count=${#titles[@]}
-          title_index=$(( total_uploaded % title_count ))
-          current_title="${titles[$title_index]}"
-
-          echo "Uploading: ${FILE_NAME} | Title: ${current_title}"
-          youtubeuploader \
-            -filename "$FILE_PATH" \
-            -secrets client_secrets.json \
-            -cache request.token \
-            -title "$current_title" \
-            -description "$description" \
-            -tags "Viral,Ytshort,2027,Newviral" \
-            -privacy public
-
-          echo "$FILE_NAME" >> uploaded.txt
-
-      - name: Save Uploaded List
+      - name: Generate AI metadata (Gemini vision)
         if: hashFiles('next_video.txt') != ''
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          FILE_NAME=$(cat next_video.txt)
-          git config --global user.name "github-actions"
-          git config --global user.email "github-actions@github.com"
-          git add uploaded.txt
-          git commit -m "Uploaded: ${FILE_NAME} [skip ci]" || true
-          git pull --rebase || true
-          git push || true
+          python3 - << 'EOF'
+          import os, json, base64, datetime, subprocess, urllib.request, glob
+
+          name = open("next_video.txt", encoding="utf-8").read().strip()
+          path = os.path.join("videos", name)
+
+          titles = [
+              "Stickman Be Like 💀😂", "When Stickman Gets Mad 🤣", "POV: Stickman Life 💀",
+              "Stickman Logic Goes Wild 😂", "Nobody: … Stickman: 💀🤣", "When Stickman Tries Too Hard 😂",
+              "Stickman vs Reality 💀🔥", "This Stickman Has No Chill 😂", "Stickman Fails Be Like 🤣",
+              "When Stickman Says 'Watch This' 💀", "That One Stickman Friend 🤣💀"]
+          desc = ("This stickman went FULL mode 🤣\nSubscribe for daily stickman comedy 🔥\n\n"
+                  "#Stickman #FunnyShorts #ComedyShorts #StickmanComedy #TryNotToLaugh #Shorts")
+          tags = ["stickman", "stickman comedy", "funny shorts", "comedy shorts", "animated shorts",
+                  "stick figure animation", "funny animation", "try not to laugh", "shorts"]
+
+          used = []
+          if os.path.exists("uploaded_meta.jsonl"):
+              for line in open("uploaded_meta.jsonl", encoding="utf-8"):
+                  try:
+                      used.append(json.loads(line)["title"])
+                  except Exception:
+                      pass
+
+          frames = []
+          try:
+              dur = float(subprocess.check_output([
+                  "ffprobe", "-v", "error", "-show_entries", "format=duration",
+                  "-of", "default=noprint_wrappers=1:nokey=1", path]).decode().strip())
+              subprocess.run([
+                  "ffmpeg", "-y", "-i", path, "-vf", f"fps=6/{dur:.2f},scale=512:-2",
+                  "-frames:v", "6", "/tmp/frame_%02d.jpg"], check=True, capture_output=True, timeout=90)
+              for p in sorted(glob.glob("/tmp/frame_*.jpg")):
+                  frames.append(base64.b64encode(open(p, "rb").read()).decode())
+          except Exception as e:
+              print(f"::warning::Frame extraction fail: {e}")
+          print(f"📸 {len(frames)} frames nikale")
+
+          meta = None
+          key = os.environ.get("GEMINI_API_KEY", "").strip()
+          if key and frames:
+              prompt = f"""You write metadata for YouTube Shorts aimed at a US audience.
+          Content: stickman animated comedy. The attached frames are in time order.
+          Today: {datetime.date.today().isoformat()}
+
+          Return JSON only: {{"title": "...", "description": "...", "tags": ["..."]}}
+          - title: max 60 chars, natural American humor, 1-2 emojis, must match what is visible
+          - description: max 280 chars: a short hook, a subscribe line, then 5-8 relevant hashtags
+          - tags: 12-15 lowercase SEO tags without #
+          - do not repeat these titles: {used[-40:]}"""
+              parts = [{"text": prompt}]
+              parts += [{"inline_data": {"mime_type": "image/jpeg", "data": b}} for b in frames]
+              body = json.dumps({
+                  "contents": [{"parts": parts}],
+                  "generationConfig": {"responseMimeType": "application/json", "maxOutputTokens": 8192}
+              }).encode()
+
+              for model in ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]:
+                  try:
+                      req = urllib.request.Request(
+                          f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                          data=body, headers={"Content-Type": "application/json", "x-goog-api-key": key})
+                      resp = json.loads(urllib.request.urlopen(req, timeout=120).read())
+                      out = resp["candidates"][0]["content"]["parts"]
+                      txt = "".join(p.get("text", "") for p in out if not p.get("thought"))
+                      data = json.loads(txt.strip())
+                      if not data.get("title"):
+                          raise ValueError("title khali hai")
+                      meta = data
+                      print(f"✅ Gemini metadata ready ({model})")
+                      break
+                  except Exception as e:
+                      print(f"⚠️ {model} fail: {e}")
+
+          if not meta:
+              print("::warning::Gemini use nahi hua, fallback metadata lag raha hai")
+              meta = {"title": titles[len(used) % len(titles)], "description": desc, "tags": tags}
+
+          def clean(s):
+              return str(s).replace("<", "").replace(">", "")
+
+          meta = {
+              "title": clean(meta["title"])[:100],
+              "description": clean(meta.get("description") or desc)[:4500],
+              "tags": list(dict.fromkeys(
+                  clean(t).strip().lstrip("#").replace(",", " ").lower()
+                  for t in (meta.get("tags") or tags) if str(t).strip()))[:15],
+          }
+          json.dump(meta, open("metadata.json", "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+          print("TITLE:", meta["title"])
+          EOF
+
+      - name: Upload video to YouTube
+        if: hashFiles('next_video.txt') != ''
+        env:
+          CLIENT_SECRETS: ${{ secrets.YOUTUBE_CLIENT_SECRETS }}
+          REQUEST_TOKEN: ${{ secrets.YOUTUBE_REQUEST_TOKEN }}
+          PRIVACY: ${{ inputs.privacy || 'public' }}
+        run: |
+          echo "$CLIENT_SECRETS" | base64 -d > client_secrets.json
+          echo "$REQUEST_TOKEN"  | base64 -d > request.token
+          if [ ! -s client_secrets.json ] || [ ! -s request.token ]; then
+            echo "❌ YouTube secrets khali/galat hain"; exit 1
+          fi
+
+          NAME=$(cat next_video.txt)
+          TITLE=$(python3 -c "import json;print(json.load(open('metadata.json'))['title'])")
+          DESC=$(python3 -c "import json;print(json.load(open('metadata.json'))['description'])")
+          TAGS=$(python3 -c "import json;print(','.join(json.load(open('metadata.json'))['tags']))")
+
+          youtubeuploader -filename "videos/$NAME" -secrets client_secrets.json -cache request.token \
+            -title "$TITLE" -description "$DESC" -tags "$TAGS" -categoryId 23 -privacy "$PRIVACY"
+
+      # Sirf public upload record hota hai, taaki test se queue aage na badhe
+      - name: Save uploaded list
+        if: hashFiles('next_video.txt') != '' && (inputs.privacy || 'public') == 'public'
+        run: |
+          python3 - << 'EOF'
+          import json, datetime
+          name = open("next_video.txt", encoding="utf-8").read().strip()
+          meta = json.load(open("metadata.json", encoding="utf-8"))
+          meta["file"] = name
+          meta["uploaded_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+          open("uploaded.txt", "a", encoding="utf-8").write(name + "\n")
+          open("uploaded_meta.jsonl", "a", encoding="utf-8").write(json.dumps(meta, ensure_ascii=False) + "\n")
+          EOF
+          git config user.name "github-actions"
+          git config user.email "github-actions@github.com"
+          git add uploaded.txt uploaded_meta.jsonl
+          git commit -m "Uploaded: $(cat next_video.txt) [skip ci]"
+          for i in 1 2 3; do
+            git pull --rebase --autostash && git push && exit 0
+            sleep 5
+          done
+          echo "::error::uploaded.txt push nahi hua, haath se add karo warna video dobara upload hoga"
+          exit 1
+
+      - name: Remove secret files
+        if: always()
+        run: rm -f client_secrets.json request.token
